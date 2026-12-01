@@ -31,7 +31,10 @@ class CDP {
   }
   async js(expr) {
     const r = await this.send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true, userGesture: true });
-    if (r.exceptionDetails) throw new Error('JS: ' + JSON.stringify(r.exceptionDetails).slice(0, 300));
+    if (r.exceptionDetails) {
+      const desc = r.exceptionDetails.exception ? r.exceptionDetails.exception.description : r.exceptionDetails.text;
+      throw new Error('JS 失败: ' + desc + '\n  表达式: ' + expr.replace(/\s+/g, ' ').slice(0, 160));
+    }
     return r.result.value;
   }
   async goto(url, wait = 900) { await this.send('Page.navigate', { url }); await sleep(wait); }
@@ -45,6 +48,8 @@ async function main() {
   await c.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
 
   // ---------- 浅色主题 ----------
+  await c.goto('http://127.0.0.1:8899/', 500);
+  await c.js('localStorage.clear();');
   await c.goto('http://127.0.0.1:8899/?seed=demo&theme=light', 1200);
   const light = await c.js(`(() => ({
     theme: document.documentElement.getAttribute('data-theme'),

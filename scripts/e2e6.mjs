@@ -42,6 +42,10 @@ async function main() {
   await c.js(`localStorage.clear();`);
   await c.goto(URL0, 1300);
 
+  // 月份跟着系统走，别写死
+  const MY = await c.js(`(() => ({ cur: ymOf(new Date()), prev: shiftYm(ymOf(new Date()), -1) }))()`);
+  const curM = MY.cur % 100, prevM = MY.prev % 100;
+
   // ---- 首页：有笔记的分类显示 📝 ----
   const home = await c.js(`(() => ({
     cards: document.querySelectorAll('.cat-card[data-id]').length,
@@ -67,7 +71,7 @@ async function main() {
   })()`);
   console.log('\n--- 分类页笔记卡 ---'); console.log(JSON.stringify(cat1));
   check('笔记卡出现', cat1.exists === true);
-  check('标题为「11月笔记」', /11月笔记/.test(cat1.ttl || ''), cat1.ttl);
+  check('标题为「当月笔记」', cat1.ttl === curM + '月笔记', cat1.ttl);
   check('演示笔记内容可见', /苹果/.test(cat1.text || ''), (cat1.text || '').slice(0, 20));
   check('显示更新时间', /更新$/.test(cat1.meta || ''), cat1.meta);
 
@@ -112,7 +116,7 @@ async function main() {
   })()`);
   console.log('\n--- 全部模式 ---'); console.log(JSON.stringify(all1));
   check('全部模式有笔记分区', all1.sec === true && all1.count === 1, all1.count);
-  check('笔记条目显示月份与首行', /11月/.test(all1.first || ''), all1.first);
+  check('笔记条目显示月份与首行', /^\d{4}年\d{1,2}月/.test(all1.first || ''), all1.first);
 
   // ---- 上个月：空笔记 → 写一篇 ----
   await c.js(`document.querySelector('[data-act="range-month"]').click()`);
@@ -132,7 +136,7 @@ async function main() {
   await sleep(450);
   const prevSheet = await c.js(`(() => ({ val: (document.querySelector('#nText') || {}).value,
       title: (document.querySelector('.sheet .ttl') || {}).textContent }))()`);
-  check('上月笔记弹层为空且标题对应月份', prevSheet.val === '' && /10月/.test(prevSheet.title || ''), prevSheet.title);
+  check('上月笔记弹层为空且标题对应月份', prevSheet.val === '' && (prevSheet.title || '').includes(prevM + '月'), prevSheet.title);
 
   const prevText = '10月：外卖点太多了，水果几乎没买。';
   await c.js(`(() => { const t = document.querySelector('#nText'); t.value = ${JSON.stringify(prevText)}; t.dispatchEvent(new Event('input')); })()`);
@@ -150,14 +154,14 @@ async function main() {
   })()`);
   console.log('\n--- 两条笔记 ---'); console.log(JSON.stringify(all2));
   check('两条笔记都在', all2.count === 2, all2.count);
-  check('按月份倒序（11月在前）', /11月/.test(all2.months[0] || '') && /10月/.test(all2.months[1] || ''), all2.months);
+  check('按月份倒序（当月在前）', (all2.months[0] || '').includes(curM + '月') && (all2.months[1] || '').includes(prevM + '月'), all2.months);
 
   // ---- 从列表点开旧笔记并删除 ----
   await c.js(`document.querySelectorAll('.n-item')[1].click()`);
   await sleep(450);
   const opened = await c.js(`(() => ({ val: (document.querySelector('#nText') || {}).value,
       title: (document.querySelector('.sheet .ttl') || {}).textContent }))()`);
-  check('点列表项打开对应月份', /外卖点太多/.test(opened.val || '') && /10月/.test(opened.title || ''), opened.title);
+  check('点列表项打开对应月份', /外卖点太多/.test(opened.val || '') && (opened.title || '').includes(prevM + '月'), opened.title);
 
   await c.js(`document.querySelector('#nDel').click()`);
   await sleep(500);

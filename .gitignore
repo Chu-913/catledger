@@ -18,3 +18,6 @@ Desktop.ini
 *.log
 .vscode/
 .idea/
+
+# ---- 页面预览截图（本地看效果用）----
+preview/

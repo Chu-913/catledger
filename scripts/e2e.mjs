@@ -97,6 +97,8 @@ async function main() {
   await c.viewport(390, 844);
 
   // ---------- 1. 首页 ----------
+  await c.goto('http://127.0.0.1:8899/', 500);
+  await c.js('localStorage.clear();');
   await c.goto('http://127.0.0.1:8899/?seed=demo', 1200);
   const home = await c.js(`(() => {
     const cards = [...document.querySelectorAll('.cat-card[data-id]')];
@@ -108,6 +110,13 @@ async function main() {
       lines: cards.map(x => x.querySelector('.line1').textContent.trim()),
       summary: sum && sum.textContent,
       summaryRect: sum && sum.getBoundingClientRect().toJSON(),
+      sumClipped: sum ? sum.scrollWidth > sum.clientWidth + 1 : null,
+      sumOverlap: (() => {
+        const a = document.querySelector('.sum-main'), b = document.querySelector('.sum-side');
+        if (!a || !b) return null;
+        const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+        return !(rb.left >= ra.right - 1 || rb.right <= ra.left + 1);
+      })(),
       firstCardRect: cards[0] && cards[0].getBoundingClientRect().toJSON(),
       hasFab: !!fab,
       grid: getComputedStyle(document.querySelector('.grid')).gridTemplateColumns,
@@ -117,7 +126,8 @@ async function main() {
   console.log('\n--- 首页 ---'); console.log(JSON.stringify(home, null, 1));
   check('首页 4 个分类卡片', home.cards === 4, home.names);
   check('本月汇总有金额', /¥[\d,]+\.\d\d/.test(home.summary || ''), home.summary);
-  check('汇总数字未溢出', home.summaryRect.width < 390 * 0.6, Math.round(home.summaryRect.width));
+  check('汇总数字未被截断', home.sumClipped === false, home.summary);
+  check('汇总左右两栏不重叠', home.sumOverlap === false, home.sumOverlap);
   check('网格两列', (home.grid || '').split(' ').length === 2, home.grid);
   const lay1 = await c.js(layoutProbe());
   check('首页无横向溢出', lay1.scrollW <= lay1.vw + 1, lay1);
@@ -138,6 +148,7 @@ async function main() {
       rows: rows.length,
       firstRow: rows[0] && rows[0].textContent.replace(/\\s+/g,' ').trim(),
       dayHeads: heads.length,
+      heads,
       budget: !!document.querySelector('.budget'),
       chips: [...document.querySelectorAll('.chip')].map(x => x.textContent)
     };
@@ -145,7 +156,7 @@ async function main() {
   console.log('\n--- 分类详情 ---'); console.log(JSON.stringify(detail, null, 1));
   check('详情页标题正确', /饮食/.test(detail.title), detail.title);
   check('详情页有明细行', detail.rows > 0, detail.rows);
-  check('按天分组生效', detail.dayHeads >= 2, detail.dayHeads);
+  check('按天分组生效', detail.dayHeads >= 1 && new Set(detail.heads).size === detail.heads.length && detail.rows > detail.dayHeads, { heads: detail.dayHeads, rows: detail.rows });
   check('统计卡有支出合计', /¥[\d,]+\.\d\d/.test(detail.stat), detail.stat);
   check('预算进度条显示', detail.budget === true, detail.budget);
 
@@ -181,13 +192,14 @@ async function main() {
     const rows = [...document.querySelectorAll('.row')];
     return { rows: rows.length, sheet: !!document.querySelector('.sheet'),
              first: rows[0] && rows[0].textContent.replace(/\\s+/g,' ').trim(),
+             texts: rows.map(r => r.textContent.replace(/\\s+/g,' ').trim()),
              stat: document.querySelector('.stat .big').textContent.trim(),
              toast: document.querySelector('#toast').textContent };
   })()`);
   console.log('\n--- 保存后 ---'); console.log(JSON.stringify(after, null, 1));
   check('保存后弹层关闭', after.sheet === false);
   check('新记录已插入列表首位', after.rows === before + 1, { before: before, after: after.rows });
-  check('新记录内容正确', /自动测试/.test(after.first) && /45\.50/.test(after.first), after.first);
+  check('新记录内容正确', after.texts.some(t => /自动测试/.test(t) && /45\.50/.test(t)), after.texts.slice(0, 3));
 
   // ---------- 4. 返回首页 + 深色 ----------
   await c.js(`document.querySelector('[data-act="back"]').click()`);

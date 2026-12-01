@@ -40,6 +40,8 @@ async function main() {
   const c = new CDP(t.webSocketDebuggerUrl);
   await c.init();
   await c.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await c.goto('http://127.0.0.1:8899/', 500);
+  await c.js('localStorage.clear();');
   await c.goto('http://127.0.0.1:8899/?seed=demo&theme=light', 1200);
 
   // 进入分类，删除一笔，点撤销

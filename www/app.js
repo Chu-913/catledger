@@ -53,7 +53,7 @@ const inputVal = d => d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.
 /* ---------------- 2. 数据层 ---------------- */
 const KEY = 'catledger.db.v1';
 const BAK = 'catledger.db.v1.bak';
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 const NOTE_MAX = 500;          // 一篇笔记最多 500 字，够写一段比较和感受
 
 /* 存储适配层：APK 里优先用原生文件存储（原子写入，不依赖 WebView 的 localStorage），
@@ -225,7 +225,13 @@ async function copyText(t) {
 
 /* ---------------- 5. 视图状态 ---------------- */
 const stack = [{ view: 'home' }];
-const ui = { editHome: false, range: { mode: 'month', ym: ymOf(new Date()) }, flash: null };
+const ui = {
+  editHome: false,
+  homeYm: ymOf(new Date()),          // 首页正在看哪个月的账
+  monthAnim: null,                   // 'next' | 'prev'：切月时的轻微滑动
+  range: { mode: 'month', ym: ymOf(new Date()) },
+  flash: null
+};
 let lastViewKey = '';
 
 function render() {
@@ -237,6 +243,14 @@ function render() {
   lastViewKey = key;
   if (sy) window.scrollTo(0, sy);
   ui.flash = null;
+
+  if (v.view === 'home') {
+    bindHomeSwipe(app.querySelector('.screen'));
+    if (ui.monthAnim) {
+      app.querySelector('.screen').classList.add(ui.monthAnim === 'next' ? 'slide-l' : 'slide-r');
+      ui.monthAnim = null;
+    }
+  }
 }
 
 function viewFor(v) {
@@ -305,12 +319,45 @@ function cardHTML(c, ym) {
   </div>`;
 }
 
+/* ---- 月份切换 ---- */
+function shiftYm(ym, delta) {
+  const y = Math.floor(ym / 100), m = ym % 100;   // m: 1..12
+  const idx = y * 12 + (m - 1) + delta;
+  return Math.floor(idx / 12) * 100 + (idx % 12) + 1;
+}
+
+/* 月份格子里的小字金额：¥1,234 / ¥1.2万 */
+function moneyShort(c) {
+  if (!c) return '—';
+  const y = c / 100;
+  if (y >= 10000) return '¥' + (y / 10000).toFixed(y >= 100000 ? 0 : 1).replace(/\.0$/, '') + '万';
+  if (y >= 100) return '¥' + Math.round(y).toLocaleString('en-US');
+  return '¥' + y.toFixed(2).replace(/\.00$/, '');
+}
+
+/* 和上个月比：多花 / 少花 / 持平 */
+function monthCmpHTML(ym, t) {
+  const prev = monthTotals(shiftYm(ym, -1));
+  const diff = t.outSum - prev.outSum;
+  if (!prev.outSum && !t.outSum) return '<span class="cmp-mute">这个月还没有支出</span>';
+  if (!prev.outSum) return `<span class="cmp-mute">上月没有支出记录</span><span class="cmp-sep">·</span><span>本月 ${yuan(t.outSum)}</span>`;
+  if (!t.outSum) return `<span class="cmp-mute">本月还没有支出</span><span class="cmp-sep">·</span><span>上月 ${yuan(prev.outSum)}</span>`;
+  if (diff === 0) return '<span class="cmp-mute">和上月持平</span>';
+  const up = diff > 0;
+  const pct = Math.round(diff / prev.outSum * 100);
+  return `<span class="cmp-ic ${up ? 'expense' : 'income'}">${up ? '↑' : '↓'}</span>` +
+    `<span>比上月${up ? '多花' : '少花'} <b class="${up ? 'expense' : 'income'}">${yuan(Math.abs(diff))}</b></span>` +
+    `<span class="cmp-pct ${up ? 'expense' : 'income'}">${up ? '+' : '−'}${Math.abs(pct)}%</span>`;
+}
+
 function viewHome() {
   const cats = db.categories.filter(c => !c.archived).sort((a, b) => a.sort - b.sort);
-  const now = new Date();
-  const t = monthTotals(ymOf(now));
+  const curYm = ymOf(new Date());
+  const ym = ui.homeYm;
+  const t = monthTotals(ym);
   const collapsed = db.settings.homeCollapsed;
   const balance = t.inSum - t.outSum;
+  const isCur = ym === curYm;
 
   const body = cats.length === 0
     ? `<div class="empty">
@@ -320,17 +367,14 @@ function viewHome() {
          <button class="btn" data-act="new-cat">新建第一个分类</button>
        </div>`
     : `<div class="grid ${ui.editHome ? 'editing' : ''}">
-         ${cats.map(c => cardHTML(c, ymOf(now))).join('')}
+         ${cats.map(c => cardHTML(c, ym)).join('')}
          ${ui.editHome ? '' : `<button class="cat-card new" data-act="new-cat">
             <span class="plus">＋</span><span class="txt">新建分类</span></button>`}
        </div>`;
 
   return `<div class="screen">
     <header class="topbar">
-      <div class="titles">
-        <h1>分类账</h1>
-        <div class="sub">${now.getFullYear()}年${now.getMonth() + 1}月</div>
-      </div>
+      <div class="titles"><h1>分类账</h1></div>
       <div class="actions">
         ${ui.editHome
       ? `<button class="text-btn" data-act="end-edit-home">完成</button>`
@@ -339,20 +383,138 @@ function viewHome() {
       </div>
     </header>
 
+    <div class="monthbar">
+      <button class="mb-arrow" data-act="home-prev" aria-label="上个月">‹</button>
+      <button class="mb-pick" data-act="month-pick" aria-label="选择月份">
+        <span>${ymLabel(ym)}</span><span class="caret">▾</span>
+      </button>
+      <button class="mb-arrow" data-act="home-next" aria-label="下个月">›</button>
+      ${isCur ? '' : '<button class="mb-back" data-act="home-now">回到本月</button>'}
+    </div>
+
     <section class="summary ${collapsed ? 'collapsed' : ''}" data-act="toggle-summary">
-      <div class="sum-main">
-        <span class="label">本月支出</span>
-        <span class="sum-value">${yuan(t.outSum)}</span>
+      <div class="sum-row">
+        <div class="sum-main">
+          <span class="label">${isCur ? '本月支出' : (ym % 100) + '月支出'}</span>
+          <span class="sum-value">${yuan(t.outSum)}</span>
+        </div>
+        <div class="sum-side">
+          <div class="line">收入 <b class="income">${signedYuan(t.inSum)}</b></div>
+          <div class="line">结余 <b class="${balance >= 0 ? 'income' : 'expense'}">${signedYuan(balance)}</b></div>
+        </div>
       </div>
-      <div class="sum-side">
-        <div class="line">收入 <b class="income">${signedYuan(t.inSum)}</b></div>
-        <div class="line">结余 <b class="${balance >= 0 ? 'income' : 'expense'}">${signedYuan(balance)}</b></div>
-      </div>
+      <div class="sum-cmp">${monthCmpHTML(ym, t)}</div>
     </section>
 
     ${ui.editHome ? `<div class="edit-hint"><span>点卡片改分类，↑↓ 调顺序</span><span>共 ${cats.length} 个</span></div>` : ''}
     ${body}
   </div>`;
+}
+
+function stepHomeMonth(delta) {
+  ui.homeYm = shiftYm(ui.homeYm, delta);
+  ui.monthAnim = delta > 0 ? 'next' : 'prev';
+  render();
+}
+
+function gotoHomeMonth(ym, anim) {
+  if (!ym || ym === ui.homeYm) return;
+  ui.monthAnim = anim || null;
+  ui.homeYm = ym;
+  render();
+}
+
+/* 滑动手势收尾时，别让手指松开那一刻顺带点开分类卡片 */
+function swallowNextClick() {
+  const block = e => { e.stopPropagation(); e.preventDefault(); };
+  document.addEventListener('click', block, true);
+  setTimeout(() => document.removeEventListener('click', block, true), 380);
+}
+
+/* 左右滑动切月：只认横向手势，纵向滚动优先让给页面 */
+function bindHomeSwipe(el) {
+  if (!el) return;
+  let x0 = 0, y0 = 0, t0 = 0, on = false;
+  el.addEventListener('touchstart', ev => {
+    if (ui.editHome || ev.touches.length !== 1) { on = false; return; }
+    const t = ev.touches[0];
+    x0 = t.clientX; y0 = t.clientY; t0 = Date.now(); on = true;
+  }, { passive: true });
+  el.addEventListener('touchmove', ev => {
+    if (!on) return;
+    const t = ev.touches[0];
+    const dx = t.clientX - x0, dy = t.clientY - y0;
+    if (Math.abs(dy) > 30 && Math.abs(dy) > Math.abs(dx)) on = false;
+  }, { passive: true });
+  el.addEventListener('touchend', ev => {
+    if (!on) return;
+    on = false;
+    const t = ev.changedTouches[0];
+    const dx = t.clientX - x0, dy = t.clientY - y0;
+    if (Date.now() - t0 > 800) return;
+    if (Math.abs(dx) < 55 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+    swallowNextClick();
+    stepHomeMonth(dx < 0 ? 1 : -1);
+  }, { passive: true });
+}
+
+/* 月份选择器：一年 12 格，每格带当月支出，便于横向对比 */
+function openMonthPicker() {
+  let year = Math.floor(ui.homeYm / 100);
+  const curYm = ymOf(new Date());
+
+  const html = `<div class="grabber"></div>
+    <div class="sheet-head"><div class="ttl">选择月份</div><button class="x" data-close="1">✕</button></div>
+    <div class="ynav">
+      <button data-y="-1" aria-label="上一年">‹</button>
+      <span id="ypLabel"></span>
+      <button data-y="1" aria-label="下一年">›</button>
+    </div>
+    <div class="months" id="ymGrid"></div>
+    <div class="sheet-foot"><button class="primary" id="ymNow">回到本月</button></div>`;
+
+  const rec = mountSheet(html);
+  const el = rec.el;
+  const grid = el.querySelector('#ymGrid');
+  const yLab = el.querySelector('#ypLabel');
+
+  const paint = () => {
+    yLab.textContent = year + '年';
+    grid.innerHTML = Array.from({ length: 12 }, (_, i) => {
+      const ym = year * 100 + i + 1;
+      const s = monthTotals(ym);
+      const cls = ['mcell'];
+      if (ym === ui.homeYm) cls.push('on');
+      if (ym === curYm) cls.push('now');
+      return `<button class="${cls.join(' ')}" data-ym="${ym}">
+        <span class="m">${i + 1}月</span>
+        <span class="v">${moneyShort(s.outSum)}</span>
+      </button>`;
+    }).join('');
+  };
+  paint();
+
+  el.querySelector('[data-close]').addEventListener('click', () => closeTop());
+  el.querySelector('.ynav').addEventListener('click', ev => {
+    const b = ev.target.closest('[data-y]');
+    if (!b) return;
+    const next = year + Number(b.dataset.y);
+    if (next < 2000 || next > 2100) return;   // 别让人一直翻到公元 3000 年
+    year = next;
+    paint();
+  });
+  grid.addEventListener('click', ev => {
+    const b = ev.target.closest('[data-ym]');
+    if (!b) return;
+    const ym = Number(b.dataset.ym);
+    const dir = ym > ui.homeYm ? 'next' : 'prev';
+    closeTop();
+    setTimeout(() => gotoHomeMonth(ym, dir), 120);
+  });
+  el.querySelector('#ymNow').addEventListener('click', () => {
+    closeTop();
+    setTimeout(() => gotoHomeMonth(curYm, 'next'), 120);
+  });
 }
 
 /* ---------------- 7. 分类详情 ---------------- */
@@ -1136,7 +1298,15 @@ document.addEventListener('click', ev => {
 
   switch (act) {
     case 'back': stack.pop(); render(); break;
-    case 'open-cat': stack.push({ view: 'cat', id }); render(); break;
+    case 'open-cat':
+      stack.push({ view: 'cat', id });
+      if (ui.range.mode !== 'all') ui.range.ym = ui.homeYm;   // 从哪个月进来看哪个月
+      render();
+      break;
+    case 'home-prev': stepHomeMonth(-1); break;
+    case 'home-next': stepHomeMonth(1); break;
+    case 'home-now': gotoHomeMonth(ymOf(new Date()), 'next'); break;
+    case 'month-pick': openMonthPicker(); break;
     case 'settings': stack.push({ view: 'settings' }); render(); break;
     case 'new-cat': openCatEditor(null); break;
     case 'edit-cat': openCatEditor(getCat(id)); break;
@@ -1190,6 +1360,15 @@ document.addEventListener('click', ev => {
       break;
     case 'cat-menu': openCatMenu(id); break;
   }
+});
+
+/* 桌面上也能用 ← → 翻月，手机上用滑的 */
+window.addEventListener('keydown', ev => {
+  if (sheets.length) return;
+  const v = stack[stack.length - 1];
+  if (!v || v.view !== 'home' || ui.editHome) return;
+  if (ev.key === 'ArrowLeft') stepHomeMonth(-1);
+  else if (ev.key === 'ArrowRight') stepHomeMonth(1);
 });
 
 function openCatMenu(id) {
@@ -1246,9 +1425,12 @@ function seedDemo() {
   db.categories = [foods, life, work, bus];
 
   const now = new Date();
+  const curYm = ymOf(now);
   const at = (dayOffset, h, m) => {
     const d = new Date(now);
     d.setDate(d.getDate() - dayOffset);
+    /* 演示数据别跨月：刚进月初时「最近几天」会掉到上个月，首页就空了 */
+    if (ymOf(d) !== curYm) d.setFullYear(Math.floor(curYm / 100), curYm % 100 - 1, 1);
     d.setHours(h, m, 0, 0);
     return toLocalIso(d);
   };
@@ -1278,12 +1460,75 @@ function seedDemo() {
   save();
 }
 
+/* 预览用：跨 4 个月的数据，方便看月份切换和环比效果 */
+function seedMonths() {
+  const now = new Date();
+  const curYm = ymOf(now);
+  const mk = (name, emoji, color, dir, sort, budget) => ({
+    id: uid('c_'), name, emoji, color, defaultDir: dir, sort,
+    budgetMonth: budget || null, archived: false, createdAt: toLocalIso(new Date())
+  });
+  const foods = mk('饮食', '🍜', '#F97316', 'out', 10, 200000);
+  const life = mk('生活', '🛒', '#10B981', 'out', 20, null);
+  const work = mk('兼职', '💼', '#3B82F6', 'in', 30, null);
+  const bus = mk('交通', '🚌', '#8B5CF6', 'out', 40, null);
+  db.categories = [foods, life, work, bus];
+
+  const put = (ym, cat, amount, dir, day, h, m, note) => {
+    const y = Math.floor(ym / 100), mo = ym % 100;
+    const lastDay = new Date(y, mo, 0).getDate();
+    const dd = Math.min(day, lastDay);
+    const d = new Date(y, mo - 1, dd, h, m, 0, 0);
+    const iso = toLocalIso(d);
+    db.entries.push({
+      id: uid('e_'), catId: cat.id, amount, dir, at: iso, note,
+      createdAt: iso, updatedAt: iso, deletedAt: null
+    });
+  };
+
+  const basket = [
+    [foods, 4500, 'out', 3, 12, 30, '午饭 牛肉面'],
+    [foods, 3800, 'out', 6, 19, 5, '晚饭 外卖'],
+    [foods, 1200, 'out', 9, 8, 40, '早餐 豆浆油条'],
+    [foods, 6200, 'out', 12, 18, 20, '火锅 聚餐'],
+    [foods, 2500, 'out', 15, 16, 10, '水果 车厘子'],
+    [foods, 6800, 'out', 18, 20, 0, '超市 周末采购'],
+    [life, 12900, 'out', 4, 15, 0, '洗衣液 纸巾'],
+    [life, 39900, 'out', 9, 20, 30, '拖鞋 收纳盒'],
+    [bus, 300, 'out', 2, 8, 10, '地铁'],
+    [bus, 2600, 'out', 7, 9, 0, '打车去客户'],
+    [work, 200000, 'in', 11, 21, 0, '设计外包 第一期']
+  ];
+
+  /* 本月最少、上月次之、再往前更多——这样环比有得比 */
+  const factors = [[0, 1], [-1, 0.86], [-2, 1.22], [-3, 0.94]];
+  const today = now.getDate();
+  for (const [k, f] of factors) {
+    const ym = shiftYm(curYm, k);
+    for (const [cat, amount, dir, day, h, m, note] of basket) {
+      const dd = k === 0 ? Math.min(day, Math.max(1, today)) : day;
+      put(ym, cat, Math.round(amount * f / 100) * 100, dir, dd, h, m, note);
+    }
+  }
+
+  const noteAt = (cat, ym, text) => db.notes.push({
+    id: uid('n_'), catId: cat.id, ym, text,
+    createdAt: toLocalIso(new Date()), updatedAt: toLocalIso(new Date())
+  });
+  noteAt(foods, curYm, '这个月多买了一箱苹果（60 块），水果比上个月多；外卖少点了两次，总体差不多。');
+  noteAt(foods, shiftYm(curYm, -1), '十一月外卖点太多，光外卖就快 400，下个月准备自己做几顿。');
+  noteAt(life, shiftYm(curYm, -1), '换季买了两双拖鞋和收纳盒，算一次性支出，不算乱花。');
+  save();
+}
+
 function boot() {
   db = load();
   const q = new URLSearchParams(location.search);
   if (q.get('theme') === 'dark' || q.get('theme') === 'light') db.settings.theme = q.get('theme');
   if (!store.get(KEY)) {
-    if (q.get('seed') === 'demo') seedDemo();
+    const seed = q.get('seed');
+    if (seed === 'demo') seedDemo();
+    else if (seed === 'months') seedMonths();
   }
   applyTheme();
   render();
